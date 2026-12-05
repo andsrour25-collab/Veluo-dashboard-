@@ -1,4 +1,6 @@
 require('dotenv').config();
+const path = require('path');
+const fs = require('fs');
 const express = require('express');
 const session = require('express-session');
 const axios = require('axios');
@@ -28,23 +30,19 @@ const COMMAND_GROUPS = [
   { id: 'games', title: 'الألعاب (Games)', commands: ['dice', 'coinflip', 'guess', 'rps', 'math', '8ball', 'choose', 'luck', 'joke'] }
 ];
 
-const COMMAND_KEYS = COMMAND_GROUPS.flatMap(function (g) {
-  return g.commands;
-});
+const COMMAND_KEYS = COMMAND_GROUPS.reduce(function (acc, g) {
+  return acc.concat(g.commands);
+}, []);
 
 function buildDefaultCommands() {
   const obj = {};
-  for (const key of COMMAND_KEYS) {
-    obj[key] = true;
-  }
+  for (const key of COMMAND_KEYS) obj[key] = true;
   return obj;
 }
 
 function buildDefaultLabels() {
   const obj = {};
-  for (const key of COMMAND_KEYS) {
-    obj[key] = key;
-  }
+  for (const key of COMMAND_KEYS) obj[key] = key;
   return obj;
 }
 
@@ -66,7 +64,7 @@ function normalizeAliases(rawAliases, commandLabels) {
     for (const [aliasKey, targetCmd] of Object.entries(rawAliases)) {
       const k = String(aliasKey || '').trim().replace(/^[!#]+/, '').toLowerCase();
       const v = String(targetCmd || '').trim().replace(/^[!#]+/, '').toLowerCase();
-      if (k && v && COMMAND_KEYS.includes(v)) {
+      if (k && v && COMMAND_KEYS.indexOf(v) !== -1) {
         clean[k] = v;
       }
     }
@@ -82,14 +80,6 @@ function normalizeAliases(rawAliases, commandLabels) {
   return clean;
 }
 
-function formatAliasesText(aliasesObj) {
-  return Object.entries(aliasesObj || {})
-    .map(function ([k, v]) {
-      return k + ' = ' + v;
-    })
-    .join('\n');
-}
-
 function parseAliasesText(text) {
   const result = {};
   if (!text || typeof text !== 'string') return result;
@@ -100,19 +90,11 @@ function parseAliasesText(text) {
     if (parts.length < 2) continue;
     const alias = parts[0].trim().replace(/^[!#]+/, '').toLowerCase();
     const target = parts[1].trim().replace(/^[!#]+/, '').toLowerCase();
-    if (alias && target && COMMAND_KEYS.includes(target)) {
+    if (alias && target && COMMAND_KEYS.indexOf(target) !== -1) {
       result[alias] = target;
     }
   }
   return result;
-}
-
-function escapeHtml(str) {
-  return String(str == null ? '' : str)
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
 }
 
 function normalizePayload(rawPayload) {
@@ -124,9 +106,7 @@ function normalizePayload(rawPayload) {
 
   const commands = buildDefaultCommands();
   for (const key of COMMAND_KEYS) {
-    if (typeof rawCommands[key] === 'boolean') {
-      commands[key] = rawCommands[key];
-    }
+    if (typeof rawCommands[key] === 'boolean') commands[key] = rawCommands[key];
   }
 
   const commandLabels = normalizeLabels(
@@ -136,7 +116,6 @@ function normalizePayload(rawPayload) {
     base.aliases !== undefined ? base.aliases : rawConfig.aliases,
     commandLabels
   );
-
   const prot = base.protection && typeof base.protection === 'object' ? base.protection : {};
   const protLink = prot.antiLink && typeof prot.antiLink === 'object' ? prot.antiLink : {};
   const protRaid = prot.antiRaid && typeof prot.antiRaid === 'object' ? prot.antiRaid : {};
@@ -251,161 +230,126 @@ async function saveFullConfig(updates) {
   return nextPayload;
 }
 
-function layoutShell(opts) {
-  const title = opts.title;
-  const bodyHtml = opts.bodyHtml;
-  const user = opts.user;
-  const guildName = opts.guildName;
-  const activeTab = opts.activeTab || 'general';
-
-  const clientId = encodeURIComponent(process.env.DISCORD_CLIENT_ID || '');
-  const inviteUrl = 'https://discord.com/api/oauth2/authorize?client_id=' + clientId + '&permissions=8&scope=bot%20applications.commands';
-  const avatarUrl = (user && user.avatar)
-    ? ('https://cdn.discordapp.com/avatars/' + user.id + '/' + user.avatar + '.png')
-    : 'https://cdn.discordapp.com/embed/avatars/0.png';
-
-  function navItem(tab, label, icon) {
-    const cls = activeTab === tab ? 'nav-row active' : 'nav-row';
-    return '<a href="/dashboard?tab=' + tab + '" class="' + cls + '"><span class="nav-right"><span>' + icon + '</span><span>' + label + '</span></span><span class="nav-arrow">&lt;</span></a>';
-  }
-
-  const drawerHtml = user ? (
-    '<aside id="sideDrawer" class="drawer">' +
-      '<div class="drawer-head"><div class="server-pill">' + escapeHtml(guildName || 'Veluo Server') + '</div><button type="button" class="close-btn" onclick="toggleDrawer(false)">✕</button></div>' +
-      '<div class="drawer-group-title">إعدادات الإشراف</div>' +
-      navItem('general', 'عام', '⚙️') +
-      navItem('moderation', 'أوامر الإشراف', '🔨') +
-      navItem('automod', 'المشرف الآلي', '🤖') +
-      navItem('protection', 'الحماية', '🛡️') +
-      '<div class="drawer-group-title">الإعدادات العامة</div>' +
-      navItem('tickets', 'التذاكر', '🎫') +
-      navItem('welcome', 'الترحيب', '👋') +
-      navItem('commands', 'الأوامر', '&gt;_') +
-      navItem('games', 'الألعاب', '🎮') +
-      '<div class="drawer-footer"><a href="/servers" class="switch-server-link">تغيير السيرفر</a><a href="/logout" class="logout-link">تسجيل الخروج</a></div>' +
-    '</aside>' +
-    '<div id="drawerBackdrop" class="backdrop" onclick="toggleDrawer(false)"></div>'
-  ) : '';
-
-  const topUserControls = user
-    ? ('<img class="avatar" src="' + avatarUrl + '" alt="avatar" /><button type="button" class="menu-btn" onclick="toggleDrawer(true)">☰</button>')
-    : '';
-
-  const guestButtons = !user
-    ? ('<div style="margin-top:16px;"><a class="btn-gold" href="' + inviteUrl + '">أضف إلى دسكورد ←</a><a class="btn-dark" href="/auth/discord">تسجيل الدخول</a></div>')
-    : '';
-
-  return (
-    '<html dir="rtl" lang="ar">' +
-    '<head>' +
-      '<meta charset="UTF-8" />' +
-      '<meta name="viewport" content="width=device-width, initial-scale=1.0" />' +
-      '<title>' + escapeHtml(title) + '</title>' +
-      '<style>' +
-        ':root{--bg:#070812;--surface:#0e1022;--surface-2:#151833;--border:rgba(255,255,255,0.08);--gold-grad:linear-gradient(90deg,#b88a2a 0%,#e7c267 50%,#b88a2a 100%);--purple:#5b65f2;--text:#f3f4f8;--muted:#98a0b8;}' +
-        '*{box-sizing:border-box;}' +
-        'body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:radial-gradient(circle at top,#151936 0%,var(--bg) 55%);color:var(--text);min-height:100vh;}' +
-        '.topbar{display:flex;align-items:center;justify-content:space-between;padding:12px 18px;background:rgba(9,11,24,0.9);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:30;}' +
-        '.brand-logo{font-weight:900;font-size:24px;letter-spacing:1px;background:var(--gold-grad);-webkit-background-clip:text;-webkit-text-fill-color:transparent;text-decoration:none;}' +
-        '.top-actions{display:flex;align-items:center;gap:10px;}' +
-        '.avatar{width:34px;height:34px;border-radius:50%;border:1px solid #d4af5a;}' +
-        '.menu-btn{background:var(--surface-2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 11px;font-size:16px;cursor:pointer;}' +
-        '.container{max-width:980px;margin:0 auto;padding:24px 16px 60px;}' +
-        '.card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:20px;margin-bottom:18px;}' +
-        '.btn-gold{display:block;width:100%;text-align:center;padding:13px 18px;border-radius:10px;background:var(--gold-grad);color:#141109;font-weight:800;text-decoration:none;border:none;cursor:pointer;font-size:15px;}' +
-        '.btn-purple{display:inline-block;padding:10px 18px;border-radius:9px;background:var(--purple);color:#fff;font-weight:700;text-decoration:none;border:none;cursor:pointer;font-size:14px;}' +
-        '.btn-dark{display:block;width:100%;text-align:center;padding:13px 18px;border-radius:10px;background:var(--surface-2);color:var(--text);border:1px solid var(--border);text-decoration:none;font-weight:700;margin-top:12px;}' +
-        '.drawer{position:fixed;top:0;right:-310px;width:295px;height:100vh;background:#0b0d1d;border-left:1px solid var(--border);z-index:60;transition:right 0.22s ease;padding:16px;overflow-y:auto;}' +
-        '.drawer.open{right:0;}' +
-        '.backdrop{display:none;position:fixed;inset:0;background:rgba(0,0,0,0.65);z-index:50;}' +
-        '.backdrop.open{display:block;}' +
-        '.drawer-head{display:flex;align-items:center;justify-content:space-between;background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:16px;}' +
-        '.server-pill{font-weight:700;font-size:14px;}' +
-        '.close-btn{background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer;}' +
-        '.drawer-group-title{color:var(--muted);font-size:12px;margin:14px 4px 8px;}' +
-        '.nav-row{display:flex;align-items:center;justify-content:space-between;padding:11px 10px;border-radius:9px;color:var(--text);text-decoration:none;font-size:14px;margin-bottom:4px;}' +
-        '.nav-row:hover,.nav-row.active{background:var(--surface-2);}' +
-        '.nav-right{display:flex;align-items:center;gap:10px;}' +
-        '.nav-arrow{color:var(--muted);font-size:13px;}' +
-        '.drawer-footer{margin-top:22px;padding-top:14px;border-top:1px solid var(--border);display:flex;justify-content:space-between;font-size:13px;}' +
-        '.switch-server-link{color:#e7c267;text-decoration:none;}' +
-        '.logout-link{color:#f87171;text-decoration:none;}' +
-        '.grid-cmds{display:grid;grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:10px;}' +
-        '.cmd-box{background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px;}' +
-        'input[type="text"],textarea{width:100%;padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#090b18;color:var(--text);font-family:inherit;}' +
-        '.badge-on{color:#4ade80;font-size:12px;font-weight:700;}' +
-        '.badge-off{color:#f87171;font-size:12px;font-weight:700;}' +
-      '</style>' +
-    '</head>' +
-    '<body>' +
-      '<header class="topbar">' +
-        '<div class="top-actions">' + topUserControls + '</div>' +
-        '<a href="' + (user ? '/servers' : '/') + '" class="brand-logo">VELUO</a>' +
-      '</header>' +
-      drawerHtml +
-      '<main class="container">' + bodyHtml + guestButtons + '</main>' +
-      '<script>' +
-        'function toggleDrawer(open){var d=document.getElementById("sideDrawer");var b=document.getElementById("drawerBackdrop");if(!d||!b)return;if(open){d.classList.add("open");b.classList.add("open");}else{d.classList.remove("open");b.classList.remove("open");}}' +
-      '</script>' +
-    '</body>' +
-    '</html>'
-  );
-}
-
 app.get('/', function (req, res) {
-  if (req.session.user) return res.redirect('/servers');
-  res.send(layoutShell({
-    title: 'Veluo Bot - Dashboard',
-    user: null,
-    bodyHtml: '<div class="card" style="text-align:center;padding:34px 20px;margin-top:24px;"><h1 style="margin:0 0 12px;font-size:28px;">أنشئ مجتمع دسكورد من الدرجة الأولى!</h1><p style="color:var(--muted);line-height:1.7;margin:0 auto 24px;max-width:520px;">بوت قابل للتخصيص لإدارة السيرفر، التذاكر، الترحيب، الحماية، والأوامر المنفردة مع ربط مباشر بقاعدة البيانات.</p></div>'
-  }));
+  const htmlPath = path.join(__dirname, 'views', 'dashboard.html');
+  res.sendFile(htmlPath);
 });
 
-app.get('/servers', function (req, res) {
-  if (!req.session.user) return res.redirect('/');
-  const guilds = req.session.guilds || [];
-  const clientId = encodeURIComponent(process.env.DISCORD_CLIENT_ID || '');
-  const inviteUrl = 'https://discord.com/api/oauth2/authorize?client_id=' + clientId + '&permissions=8&scope=bot%20applications.commands';
-
-  const cards = guilds.length
-    ? guilds.map(function (g) {
-      const icon = g.icon
-        ? ('<img src="https://cdn.discordapp.com/icons/' + g.id + '/' + g.icon + '.png" style="width:64px;height:64px;border-radius:50%;margin-bottom:10px;" />')
-        : ('<div style="width:64px;height:64px;border-radius:50%;background:#1e2244;display:inline-flex;align-items:center;justify-content:center;margin-bottom:10px;font-weight:800;">' + escapeHtml(g.name.slice(0, 2)) + '</div>');
-      return '<div class="card" style="text-align:center;">' + icon + '<div style="font-weight:800;font-size:17px;margin-bottom:14px;">' + escapeHtml(g.name) + '</div><a href="/select-server?id=' + encodeURIComponent(g.id) + '&name=' + encodeURIComponent(g.name) + '" class="btn-gold">إدارة</a></div>';
-    }).join('')
-    : '<div class="card" style="text-align:center;">لا توجد سيرفرات بصلاحية إدارة، أو اضغط «أضف إلى دسكورد».</div>';
-
-  res.send(layoutShell({
-    title: 'اختيار السيرفر - Veluo',
-    user: req.session.user,
-    guildName: req.session.selectedGuildName || 'اختر سيرفر',
-    bodyHtml: '<div style="display:flex;gap:10px;margin-bottom:18px;flex-wrap:wrap;"><a href="' + inviteUrl + '" class="btn-purple">أضف سيرفر</a><a href="/dashboard" class="btn-dark" style="width:auto;margin:0;">الذهاب للوحة</a></div><div class="grid-cmds">' + cards + '</div>'
-  }));
+app.get('/auth/discord', function (req, res) {
+  const params = new URLSearchParams({
+    client_id: process.env.DISCORD_CLIENT_ID,
+    redirect_uri: process.env.DISCORD_REDIRECT_URI,
+    response_type: 'code',
+    scope: 'identify guilds'
+  });
+  res.redirect('https://discord.com/api/oauth2/authorize?' + params.toString());
 });
 
-app.get('/select-server', function (req, res) {
-  if (!req.session.user) return res.redirect('/');
-  if (req.query.id) req.session.selectedGuildId = String(req.query.id);
-  if (req.query.name) req.session.selectedGuildName = String(req.query.name);
-  res.redirect('/dashboard');
+app.get('/auth/discord/callback', async function (req, res) {
+  const code = req.query.code;
+  if (!code) return res.redirect('/');
+
+  try {
+    const tokenRes = await axios.post(
+      'https://discord.com/api/oauth2/token',
+      new URLSearchParams({
+        client_id: process.env.DISCORD_CLIENT_ID,
+        client_secret: process.env.DISCORD_CLIENT_SECRET,
+        grant_type: 'authorization_code',
+        code: code,
+        redirect_uri: process.env.DISCORD_REDIRECT_URI
+      }),
+      { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }
+    );
+
+    const headers = { Authorization: 'Bearer ' + tokenRes.data.access_token };
+    const results = await Promise.all([
+      axios.get('https://discord.com/api/users/@me', { headers: headers }),
+      axios.get('https://discord.com/api/users/@me/guilds', { headers: headers }).catch(function () { return { data: [] }; })
+    ]);
+
+    const manageableGuilds = (Array.isArray(results[1].data) ? results[1].data : []).filter(function (g) {
+      const perms = BigInt(g.permissions || '0');
+      return g.owner || (perms & 0x8n) === 0x8n || (perms & 0x20n) === 0x20n;
+    });
+
+    req.session.user = results[0].data;
+    req.session.guilds = manageableGuilds;
+    if (manageableGuilds.length > 0 && !req.session.selectedGuildId) {
+      req.session.selectedGuildId = manageableGuilds[0].id;
+      req.session.selectedGuildName = manageableGuilds[0].name;
+    }
+
+    res.redirect('/');
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).send('فشل تسجيل الدخول عبر Discord');
+  }
 });
 
-app.get('/dashboard', async function (req, res) {
-  if (!req.session.user) return res.redirect('/');
-  const tab = String(req.query.tab || 'general');
-  const cfg = await getConfig();
-  const payload = cfg.payload;
+app.get('/logout', function (req, res) {
+  req.session.destroy(function () {
+    res.redirect('/');
+  });
+});
 
-  const commands = payload.commands || buildDefaultCommands();
-  const labels = payload.commandLabels || buildDefaultLabels();
-  const prefix = payload.prefix || '#';
-  const aliasesText = formatAliasesText(payload.aliases || {});
+app.get('/api/state', async function (req, res) {
+  try {
+    const cfg = await getConfig();
+    const clientId = process.env.DISCORD_CLIENT_ID || '';
+    const inviteUrl = 'https://discord.com/api/oauth2/authorize?client_id=' + encodeURIComponent(clientId) + '&permissions=8&scope=bot%20applications.commands';
 
-  function renderCmdGroup(group) {
-    const items = group.commands.map(function (key) {
-      const enabled = Boolean(commands[key]);
-      const lbl = labels[key] || key;
-      return (
-        '<div class="cmd-box">' +
-          '<div style="display:flex;align-items:center;justify-content:space-between;"><span style="font-size:13px;color:
+    res.json({
+      loggedIn: Boolean(req.session.user),
+      user: req.session.user || null,
+      guilds: req.session.guilds || [],
+      selectedGuildId: req.session.selectedGuildId || '',
+      selectedGuildName: req.session.selectedGuildName || 'Veluo Server',
+      inviteUrl: inviteUrl,
+      groups: COMMAND_GROUPS,
+      payload: cfg.payload
+    });
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).json({ error: 'تعذر تحميل البيانات' });
+  }
+});
+
+app.post('/api/select-guild', function (req, res) {
+  if (!req.session.user) return res.status(401).json({ error: 'غير مسجل الدخول' });
+  if (req.body && req.body.id) req.session.selectedGuildId = String(req.body.id);
+  if (req.body && req.body.name) req.session.selectedGuildName = String(req.body.name);
+  res.json({ ok: true, guildId: req.session.selectedGuildId, guildName: req.session.selectedGuildName });
+});
+
+app.post('/api/save', async function (req, res) {
+  if (!req.session.user) return res.status(401).json({ error: 'غير مسجل الدخول' });
+  try {
+    const body = req.body || {};
+    const parsedAliases = typeof body.aliasesText === 'string'
+      ? parseAliasesText(body.aliasesText)
+      : body.aliases;
+
+    const updated = await saveFullConfig({
+      prefix: body.prefix,
+      welcomeChannel: body.welcomeChannel,
+      welcomeMessage: body.welcomeMessage,
+      autoModEnabled: body.autoModEnabled,
+      commands: body.commands,
+      commandLabels: body.commandLabels,
+      aliases: parsedAliases,
+      antiLink: body.antiLink,
+      antiRaid: body.antiRaid
+    });
+
+    res.json({ ok: true, payload: updated });
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).json({ error: 'تعذر حفظ الإعدادات' });
+  }
+});
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, function () {
+  console.log('Dashboard running on port ' + PORT);
+});
