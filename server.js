@@ -1,6 +1,4 @@
 require('dotenv').config();
-const path = require('path');
-const fs = require('fs');
 const express = require('express');
 const session = require('express-session');
 const axios = require('axios');
@@ -153,16 +151,24 @@ function normalizePayload(rawPayload) {
 
 async function connectDB() {
   if (mongoose.connection.readyState === 1) return;
+  if (!process.env.MONGODB_URI) return;
   await mongoose.connect(process.env.MONGODB_URI);
 }
 
 async function getConfig() {
-  await connectDB();
-  let doc = await BotData.findById('main_bot_data').lean();
-  if (!doc) doc = await BotData.findOne({}).lean();
-  const docId = doc ? doc._id : 'main_bot_data';
-  const payload = normalizePayload(doc ? doc.payload : {});
-  return { id: docId, payload: payload };
+  try {
+    await connectDB();
+    if (mongoose.connection.readyState === 1) {
+      let doc = await BotData.findById('main_bot_data').lean();
+      if (!doc) doc = await BotData.findOne({}).lean();
+      const docId = doc ? doc._id : 'main_bot_data';
+      const payload = normalizePayload(doc ? doc.payload : {});
+      return { id: docId, payload: payload };
+    }
+  } catch (e) {
+    console.error('MongoDB read error:', e.message);
+  }
+  return { id: 'main_bot_data', payload: normalizePayload({}) };
 }
 
 async function saveFullConfig(updates) {
@@ -226,130 +232,63 @@ async function saveFullConfig(updates) {
     updatedAt: new Date().toISOString()
   }));
 
-  await BotData.findByIdAndUpdate(id, { $set: { payload: nextPayload } }, { upsert: true, new: true });
+  if (mongoose.connection.readyState === 1) {
+    await BotData.findByIdAndUpdate(id, { $set: { payload: nextPayload } }, { upsert: true, new: true });
+  }
   return nextPayload;
 }
 
-app.get('/', function (req, res) {
-  const htmlPath = path.join(__dirname, 'views', 'dashboard.html');
-  res.sendFile(htmlPath);
-});
-
-app.get('/auth/discord', function (req, res) {
-  const params = new URLSearchParams({
-    client_id: process.env.DISCORD_CLIENT_ID,
-    redirect_uri: process.env.DISCORD_REDIRECT_URI,
-    response_type: 'code',
-    scope: 'identify guilds'
-  });
-  res.redirect('https://discord.com/api/oauth2/authorize?' + params.toString());
-});
-
-app.get('/auth/discord/callback', async function (req, res) {
-  const code = req.query.code;
-  if (!code) return res.redirect('/');
-
-  try {
-    const tokenRes = await axios.post(
-      'https://discord.com/api/oauth2/token',
-      new URLSearchParams({
-        client_id: process.env.DISCORD_CLIENT_ID,
-        client_secret: process.env.DISCORD_CLIENT_SECRET,
-        grant_type: 'authorization_code',
-        code: code,
-        redirect_uri: process.env.DISCORD_REDIRECT_URI
-      }),
-      { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }
-    );
-
-    const headers = { Authorization: 'Bearer ' + tokenRes.data.access_token };
-    const results = await Promise.all([
-      axios.get('https://discord.com/api/users/@me', { headers: headers }),
-      axios.get('https://discord.com/api/users/@me/guilds', { headers: headers }).catch(function () { return { data: [] }; })
-    ]);
-
-    const manageableGuilds = (Array.isArray(results[1].data) ? results[1].data : []).filter(function (g) {
-      const perms = BigInt(g.permissions || '0');
-      return g.owner || (perms & 0x8n) === 0x8n || (perms & 0x20n) === 0x20n;
-    });
-
-    req.session.user = results[0].data;
-    req.session.guilds = manageableGuilds;
-    if (manageableGuilds.length > 0 && !req.session.selectedGuildId) {
-      req.session.selectedGuildId = manageableGuilds[0].id;
-      req.session.selectedGuildName = manageableGuilds[0].name;
-    }
-
-    res.redirect('/');
-  } catch (err) {
-    console.error(err.message);
-    res.status(500).send('فشل تسجيل الدخول عبر Discord');
-  }
-});
-
-app.get('/logout', function (req, res) {
-  req.session.destroy(function () {
-    res.redirect('/');
-  });
-});
-
-app.get('/api/state', async function (req, res) {
-  try {
-    const cfg = await getConfig();
-    const clientId = process.env.DISCORD_CLIENT_ID || '';
-    const inviteUrl = 'https://discord.com/api/oauth2/authorize?client_id=' + encodeURIComponent(clientId) + '&permissions=8&scope=bot%20applications.commands';
-
-    res.json({
-      loggedIn: Boolean(req.session.user),
-      user: req.session.user || null,
-      guilds: req.session.guilds || [],
-      selectedGuildId: req.session.selectedGuildId || '',
-      selectedGuildName: req.session.selectedGuildName || 'Veluo Server',
-      inviteUrl: inviteUrl,
-      groups: COMMAND_GROUPS,
-      payload: cfg.payload
-    });
-  } catch (err) {
-    console.error(err.message);
-    res.status(500).json({ error: 'تعذر تحميل البيانات' });
-  }
-});
-
-app.post('/api/select-guild', function (req, res) {
-  if (!req.session.user) return res.status(401).json({ error: 'غير مسجل الدخول' });
-  if (req.body && req.body.id) req.session.selectedGuildId = String(req.body.id);
-  if (req.body && req.body.name) req.session.selectedGuildName = String(req.body.name);
-  res.json({ ok: true, guildId: req.session.selectedGuildId, guildName: req.session.selectedGuildName });
-});
-
-app.post('/api/save', async function (req, res) {
-  if (!req.session.user) return res.status(401).json({ error: 'غير مسجل الدخول' });
-  try {
-    const body = req.body || {};
-    const parsedAliases = typeof body.aliasesText === 'string'
-      ? parseAliasesText(body.aliasesText)
-      : body.aliases;
-
-    const updated = await saveFullConfig({
-      prefix: body.prefix,
-      welcomeChannel: body.welcomeChannel,
-      welcomeMessage: body.welcomeMessage,
-      autoModEnabled: body.autoModEnabled,
-      commands: body.commands,
-      commandLabels: body.commandLabels,
-      aliases: parsedAliases,
-      antiLink: body.antiLink,
-      antiRaid: body.antiRaid
-    });
-
-    res.json({ ok: true, payload: updated });
-  } catch (err) {
-    console.error(err.message);
-    res.status(500).json({ error: 'تعذر حفظ الإعدادات' });
-  }
-});
-
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, function () {
-  console.log('Dashboard running on port ' + PORT);
-});
+const DASHBOARD_HTML = [
+  '<!DOCTYPE html>',
+  '<html dir="rtl" lang="ar">',
+  '<head>',
+  '<meta charset="UTF-8" />',
+  '<meta name="viewport" content="width=device-width, initial-scale=1.0" />',
+  '<title>Veluo Bot - Dashboard</title>',
+  '<style>',
+  ':root{--bg:#070812;--surface:#0e1022;--surface-2:#151833;--border:rgba(255,255,255,0.08);--gold-grad:linear-gradient(90deg,#b88a2a 0%,#e7c267 50%,#b88a2a 100%);--purple:#5b65f2;--text:#f3f4f8;--muted:#98a0b8;}',
+  '*{box-sizing:border-box;}',
+  'body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:radial-gradient(circle at top,#151936 0%,var(--bg) 55%);color:var(--text);min-height:100vh;}',
+  '.topbar{display:flex;align-items:center;justify-content:space-between;padding:12px 18px;background:rgba(9,11,24,0.92);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:30;}',
+  '.brand-logo{font-weight:900;font-size:24px;letter-spacing:1px;background:var(--gold-grad);-webkit-background-clip:text;-webkit-text-fill-color:transparent;text-decoration:none;}',
+  '.top-actions{display:flex;align-items:center;gap:10px;}',
+  '.avatar{width:34px;height:34px;border-radius:50%;border:1px solid #d4af5a;}',
+  '.menu-btn{background:var(--surface-2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 11px;font-size:16px;cursor:pointer;}',
+  '.container{max-width:1000px;margin:0 auto;padding:22px 16px 60px;}',
+  '.card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:20px;margin-bottom:16px;}',
+  '.btn-gold{display:block;width:100%;text-align:center;padding:13px 18px;border-radius:10px;background:var(--gold-grad);color:#141109;font-weight:800;text-decoration:none;border:none;cursor:pointer;font-size:15px;}',
+  '.btn-purple{display:inline-block;padding:10px 16px;border-radius:9px;background:var(--purple);color:#fff;font-weight:700;text-decoration:none;border:none;cursor:pointer;font-size:14px;}',
+  '.btn-dark{display:block;width:100%;text-align:center;padding:13px 18px;border-radius:10px;background:var(--surface-2);color:var(--text);border:1px solid var(--border);text-decoration:none;font-weight:700;margin-top:12px;cursor:pointer;}',
+  '.drawer{position:fixed;top:0;right:-310px;width:295px;height:100vh;background:#0b0d1d;border-left:1px solid var(--border);z-index:60;transition:right 0.22s ease;padding:16px;overflow-y:auto;}',
+  '.drawer.open{right:0;}',
+  '.backdrop{display:none;position:fixed;inset:0;background:rgba(0,0,0,0.65);z-index:50;}',
+  '.backdrop.open{display:block;}',
+  '.drawer-head{display:flex;align-items:center;justify-content:space-between;background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:14px;}',
+  '.drawer-group-title{color:var(--muted);font-size:12px;margin:14px 4px 8px;}',
+  '.nav-row{display:flex;align-items:center;justify-content:space-between;padding:11px 10px;border-radius:9px;color:var(--text);text-decoration:none;font-size:14px;margin-bottom:4px;cursor:pointer;background:none;border:none;width:100%;text-align:right;}',
+  '.nav-row:hover,.nav-row.active{background:var(--surface-2);}',
+  '.grid-cmds{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;}',
+  '.cmd-box{background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px;}',
+  'input[type="text"],textarea{width:100%;padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:#090b18;color:var(--text);font-family:inherit;}',
+  '.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#198754;color:#fff;padding:10px 18px;border-radius:9px;font-weight:700;display:none;z-index:80;}',
+  '</style>',
+  '</head>',
+  '<body>',
+  '<header class="topbar"><div class="top-actions" id="topActions"></div><a href="#" class="brand-logo" onclick="goHome(event)">VELUO</a></header>',
+  '<aside id="sideDrawer" class="drawer"></aside>',
+  '<div id="drawerBackdrop" class="backdrop" onclick="toggleDrawer(false)"></div>',
+  '<main id="appRoot" class="container"></main>',
+  '<div id="toast" class="toast">تم حفظ الإعدادات بنجاح</div>',
+  '<script>',
+  'var state={loggedIn:false,user:null,guilds:[],selectedGuildId:"",selectedGuildName:"Veluo Server",inviteUrl:"",groups:[],payload:null,view:"servers",tab:"general"};',
+  'function esc(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}',
+  'function showToast(msg){var t=document.getElementById("toast");t.textContent=msg||"تم الحفظ بنجاح";t.style.display="block";setTimeout(function(){t.style.display="none";},2400);}',
+  'function toggleDrawer(open){var d=document.getElementById("sideDrawer");var b=document.getElementById("drawerBackdrop");if(!d||!b)return;if(open){d.classList.add("open");b.classList.add("open");}else{d.classList.remove("open");b.classList.remove("open");}}',
+  'function goHome(e){e.preventDefault();state.view=state.loggedIn?"servers":"landing";render();}',
+  'function renderDrawer(){',
+  'var d=document.getElementById("sideDrawer");',
+  'if(!state.loggedIn){d.innerHTML="";return;}',
+  'var tabs=[{sec:"إعدادات الإشراف",items:[["general","عام","⚙️"],["moderation","أوامر الإشراف","🔨"],["automod","المشرف الآلي","🤖"],["protection","الحماية","🛡️"]]},{sec:"الإعدادات العامة",items:[["tickets","التذاكر","🎫"],["welcome","الترحيب","👋"],["commands","الأوامر",">_"],["games","الألعاب","🎮"]]}];',
+  'var html="<div class=\\"drawer-head\\"><b>"+esc(state.selectedGuildName)+"</b><button class=\\"menu-btn\\" onclick=\\"toggleDrawer(false)\\">✕</button></div>";',
+  'for(var i=0;i<tabs.length;i++){html+="<div class=\\"drawer-group-title\\">"+tabs[i].sec+"</div>";for(
+    
