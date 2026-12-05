@@ -28,151 +28,128 @@ const COMMAND_GROUPS = [
   { id: 'games', title: 'الألعاب (Games)', commands: ['dice', 'coinflip', 'guess', 'rps', 'math', '8ball', 'choose', 'luck', 'joke'] }
 ];
 
-const COMMAND_KEYS = COMMAND_GROUPS.reduce(function (acc, g) {
-  return acc.concat(g.commands);
-}, []);
+const COMMAND_KEYS = COMMAND_GROUPS.reduce((acc, g) => acc.concat(g.commands), []);
 
-function buildDefaultCommands() {
-  const obj = {};
-  for (let i = 0; i < COMMAND_KEYS.length; i++) obj[COMMAND_KEYS[i]] = true;
-  return obj;
-}
-
-function buildDefaultLabels() {
-  const obj = {};
-  for (let i = 0; i < COMMAND_KEYS.length; i++) obj[COMMAND_KEYS[i]] = COMMAND_KEYS[i];
-  return obj;
-}
-
-function normalizeLabels(rawLabels) {
-  const clean = buildDefaultLabels();
-  if (!rawLabels || typeof rawLabels !== 'object') return clean;
-  for (let i = 0; i < COMMAND_KEYS.length; i++) {
-    const key = COMMAND_KEYS[i];
-    const val = rawLabels[key];
-    if (typeof val === 'string' && val.trim()) {
-      clean[key] = val.trim().replace(/^[!#]+/, '');
-    }
-  }
-  return clean;
-}
-
-function normalizeAliases(rawAliases, commandLabels) {
-  const clean = {};
-  if (rawAliases && typeof rawAliases === 'object') {
-    const entries = Object.entries(rawAliases);
-    for (let i = 0; i < entries.length; i++) {
-      const k = String(entries[i][0] || '').trim().replace(/^[!#]+/, '').toLowerCase();
-      const v = String(entries[i][1] || '').trim().replace(/^[!#]+/, '').toLowerCase();
-      if (k && v && COMMAND_KEYS.indexOf(v) !== -1) clean[k] = v;
-    }
-  }
-  if (commandLabels && typeof commandLabels === 'object') {
-    for (let j = 0; j < COMMAND_KEYS.length; j++) {
-      const cmdKey = COMMAND_KEYS[j];
-      const customName = String(commandLabels[cmdKey] || '').trim().replace(/^[!#]+/, '').toLowerCase();
-      if (customName && customName !== cmdKey.toLowerCase() && !clean[customName]) {
-        clean[customName] = cmdKey;
-      }
-    }
-  }
-  return clean;
-}
-
-function parseAliasesText(text) {
-  const result = {};
-  if (!text || typeof text !== 'string') return result;
-  const lines = text.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i].trim();
-    if (!trimmed) continue;
-    const parts = trimmed.split(/=|:|->/);
-    if (parts.length < 2) continue;
-    const alias = parts[0].trim().replace(/^[!#]+/, '').toLowerCase();
-    const target = parts[1].trim().replace(/^[!#]+/, '').toLowerCase();
-    if (alias && target && COMMAND_KEYS.indexOf(target) !== -1) result[alias] = target;
-  }
-  return result;
-}
-
-function escapeHtml(str) {
-  return String(str == null ? '' : str)
+function esc(v) {
+  return String(v ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 }
 
-function normalizePayload(rawPayload) {
-  const base = rawPayload && typeof rawPayload === 'object' ? rawPayload : {};
-  const rawConfig = base.config && typeof base.config === 'object' ? base.config : {};
-  const rawCommands = base.commands && typeof base.commands === 'object'
-    ? base.commands
-    : (rawConfig.commands && typeof rawConfig.commands === 'object' ? rawConfig.commands : {});
+function defaultCommands() {
+  const out = {};
+  for (const k of COMMAND_KEYS) out[k] = true;
+  return out;
+}
 
-  const commands = buildDefaultCommands();
-  for (let i = 0; i < COMMAND_KEYS.length; i++) {
-    const key = COMMAND_KEYS[i];
-    if (typeof rawCommands[key] === 'boolean') commands[key] = rawCommands[key];
+function defaultLabels() {
+  const out = {};
+  for (const k of COMMAND_KEYS) out[k] = k;
+  return out;
+}
+
+function normalizeLabels(raw) {
+  const out = defaultLabels();
+  if (!raw || typeof raw !== 'object') return out;
+  for (const k of COMMAND_KEYS) {
+    if (typeof raw[k] === 'string' && raw[k].trim()) {
+      out[k] = raw[k].trim().replace(/^[!#]+/, '');
+    }
   }
+  return out;
+}
 
-  const commandLabels = normalizeLabels(
-    base.commandLabels !== undefined ? base.commandLabels : rawConfig.commandLabels
-  );
-  const aliases = normalizeAliases(
-    base.aliases !== undefined ? base.aliases : rawConfig.aliases,
-    commandLabels
-  );
-  const prot = base.protection && typeof base.protection === 'object' ? base.protection : {};
-  const protLink = prot.antiLink && typeof prot.antiLink === 'object' ? prot.antiLink : {};
-  const protRaid = prot.antiRaid && typeof prot.antiRaid === 'object' ? prot.antiRaid : {};
+function normalizeAliases(rawAliases, labels) {
+  const out = {};
+  if (rawAliases && typeof rawAliases === 'object') {
+    for (const [a, t] of Object.entries(rawAliases)) {
+      const ak = String(a || '').trim().replace(/^[!#]+/, '').toLowerCase();
+      const tv = String(t || '').trim().replace(/^[!#]+/, '').toLowerCase();
+      if (ak && tv && COMMAND_KEYS.includes(tv)) out[ak] = tv;
+    }
+  }
+  if (labels && typeof labels === 'object') {
+    for (const k of COMMAND_KEYS) {
+      const custom = String(labels[k] || '').trim().replace(/^[!#]+/, '').toLowerCase();
+      if (custom && custom !== k.toLowerCase() && !out[custom]) {
+        out[custom] = k;
+      }
+    }
+  }
+  return out;
+}
 
-  const antiLink = Boolean(
-    base.antiLink !== undefined ? base.antiLink : (rawConfig.antiLink !== undefined ? rawConfig.antiLink : protLink.enabled)
-  );
-  const antiRaid = Boolean(
-    base.antiRaid !== undefined ? base.antiRaid : (rawConfig.antiRaid !== undefined ? rawConfig.antiRaid : protRaid.enabled)
-  );
+function parseAliasesText(text) {
+  const out = {};
+  if (!text || typeof text !== 'string') return out;
+  for (const line of text.split(/\r?\n/)) {
+    const parts = line.trim().split(/=|:|->/);
+    if (parts.length < 2) continue;
+    const a = parts[0].trim().replace(/^[!#]+/, '').toLowerCase();
+    const t = parts[1].trim().replace(/^[!#]+/, '').toLowerCase();
+    if (a && t && COMMAND_KEYS.includes(t)) out[a] = t;
+  }
+  return out;
+}
 
-  return Object.assign({}, base, {
-    prefix: typeof base.prefix === 'string' && base.prefix.trim() ? base.prefix.trim() : '#',
-    commands: commands,
-    commandLabels: commandLabels,
-    aliases: aliases,
-    antiLink: antiLink,
-    antiRaid: antiRaid,
-    config: Object.assign({}, rawConfig, {
-      commands: commands,
-      commandLabels: commandLabels,
-      aliases: aliases,
-      antiLink: antiLink,
-      antiRaid: antiRaid
-    }),
-    protection: Object.assign({}, prot, {
-      antiLink: Object.assign({}, protLink, { enabled: antiLink }),
-      antiRaid: Object.assign({}, protRaid, { enabled: antiRaid })
-    })
-  });
+function aliasesToText(obj) {
+  return Object.entries(obj || {}).map(([k, v]) => `${k} = ${v}`).join('\n');
+}
+
+function normalizePayload(raw) {
+  const p = raw && typeof raw === 'object' ? raw : {};
+  const cfg = p.config && typeof p.config === 'object' ? p.config : {};
+  const rawCmds = p.commands || cfg.commands || {};
+  const cmds = defaultCommands();
+  for (const k of COMMAND_KEYS) {
+    if (typeof rawCmds[k] === 'boolean') cmds[k] = rawCmds[k];
+  }
+  const labels = normalizeLabels(p.commandLabels ?? cfg.commandLabels);
+  const aliases = normalizeAliases(p.aliases ?? cfg.aliases, labels);
+  const antiLink = Boolean(p.antiLink ?? cfg.antiLink ?? false);
+  const antiRaid = Boolean(p.antiRaid ?? cfg.antiRaid ?? false);
+  const prefix = typeof p.prefix === 'string' && p.prefix.trim() ? p.prefix.trim() : '#';
+
+  return {
+    ...p,
+    prefix,
+    commands: cmds,
+    commandLabels: labels,
+    aliases,
+    antiLink,
+    antiRaid,
+    config: { ...cfg, commands: cmds, commandLabels: labels, aliases, antiLink, antiRaid }
+  };
 }
 
 async function connectDB() {
-  if (mongoose.connection.readyState === 1) return;
-  if (!process.env.MONGODB_URI) return;
+  if (mongoose.connection.readyState === 1 || !process.env.MONGODB_URI) return;
   await mongoose.connect(process.env.MONGODB_URI);
 }
 
-async function getConfig() {
+async function loadState() {
   try {
     await connectDB();
     if (mongoose.connection.readyState === 1) {
       let doc = await BotData.findById('main_bot_data').lean();
       if (!doc) doc = await BotData.findOne({}).lean();
-      const docId = doc ? doc._id : 'main_bot_data';
-      const payload = normalizePayload(doc ? doc.payload : {});
-      return { id: docId, payload: payload };
+      return { id: doc ? doc._id : 'main_bot_data', payload: normalizePayload(doc ? doc.payload : {}) };
     }
-  } catch (e) {
-    console.error('MongoDB read error:', e.message);
+  } catch (err) {
+    console.error('DB Error:', err.message);
   }
-  return { id: 'main_bot_data', payload: normalizePayload({})
+  return { id: 'main_bot_data', payload: normalizePayload({}) };
+}
+
+async function saveState(updates) {
+  await connectDB();
+  const cur = await loadState();
+  const next = normalizePayload({
+    ...cur.payload,
+    ...updates,
+    updatedAt: new Date().toISOString()
+  });
+  if (mongoose.connection.readyState === 
     
